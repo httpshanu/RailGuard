@@ -8,14 +8,17 @@ export interface SessionUser {
   email: string;
   name?: string;
   role: Role;
+  mfaEnabled?: boolean;
+  mustChangePassword?: boolean;
 }
 
 interface AuthContextValue {
   user: SessionUser | null;
   isAuthenticated: boolean;
   sessionMessage: string | null;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, totpCode?: string) => Promise<void>;
   logout: (message?: string) => void;
+  updateSessionFlags: (patch: { mfaEnabled?: boolean; mustChangePassword?: boolean }) => void;
   clearSessionMessage: () => void;
   canAccess: (section: NavSection) => boolean;
 }
@@ -62,12 +65,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, [logout]);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const res = await api.login(email.trim(), password);
+  const login = useCallback(async (email: string, password: string, totpCode?: string) => {
+    const res = await api.login(email.trim(), password, totpCode?.trim() || undefined);
     const sessionUser: SessionUser = {
       email: res.user?.email || email.trim(),
       name: res.user?.name,
       role: res.role,
+      mfaEnabled: res.user?.mfaEnabled,
+      mustChangePassword: res.user?.mustChangePassword,
     };
     localStorage.setItem(TOKEN_KEY, res.accessToken);
     localStorage.setItem(REFRESH_KEY, res.refreshToken);
@@ -75,6 +80,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSessionMessage(null);
     setUser(sessionUser);
   }, []);
+
+  const updateSessionFlags = useCallback(
+    (patch: { mfaEnabled?: boolean; mustChangePassword?: boolean }) => {
+      setUser((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, ...patch };
+        localStorage.setItem(SESSION_USER_KEY, JSON.stringify(next));
+        return next;
+      });
+    },
+    [],
+  );
 
   const clearSessionMessage = useCallback(() => setSessionMessage(null), []);
 
@@ -93,10 +110,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionMessage,
       login,
       logout,
+      updateSessionFlags,
       clearSessionMessage,
       canAccess,
     }),
-    [user, sessionMessage, login, logout, clearSessionMessage, canAccess],
+    [user, sessionMessage, login, logout, updateSessionFlags, clearSessionMessage, canAccess],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

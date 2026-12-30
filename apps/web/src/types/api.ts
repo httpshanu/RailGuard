@@ -31,7 +31,14 @@ export interface LoginResponse {
     email: string;
     name: string;
     role: Role;
+    mfaEnabled?: boolean;
+    mustChangePassword?: boolean;
   };
+}
+
+export interface MfaSetupResponse {
+  secret: string;
+  otpauthUri: string;
 }
 
 export interface TicketInput {

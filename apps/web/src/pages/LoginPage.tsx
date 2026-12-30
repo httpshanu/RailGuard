@@ -46,6 +46,8 @@ export function LoginPage() {
   const [selectedRole, setSelectedRole] = useState<RoleOption['id']>('SUPER_ADMIN');
   const [email, setEmail] = useState('admin@railguard.dev');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [mfaRequired, setMfaRequired] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [infoNote, setInfoNote] = useState<string | null>(null);
@@ -72,11 +74,16 @@ export function LoginPage() {
 
     setLoading(true);
     try {
-      await login(email.trim(), password);
+      await login(email.trim(), password, mfaRequired ? totpCode : undefined);
       navigate('/dashboard', { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
-        setError(err.message);
+        if (err.code === 'MFA_REQUIRED') {
+          setMfaRequired(true);
+          setError('Enter the 6-digit TOTP code from your authenticator app.');
+        } else {
+          setError(err.message);
+        }
       } else {
         setError('Unable to reach the authentication service.');
       }
@@ -315,6 +322,32 @@ export function LoginPage() {
                   </button>
                 </div>
               </div>
+
+              {mfaRequired && (
+                <div>
+                  <label htmlFor="totpCode" className="mb-1 block text-xs font-semibold text-[#0B2545]">
+                    Authenticator Code (TOTP)
+                  </label>
+                  <div className="relative">
+                    <ShieldCheck
+                      className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#0B5ED7]"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="totpCode"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      required
+                      maxLength={8}
+                      value={totpCode}
+                      onChange={(e) => setTotpCode(e.target.value)}
+                      placeholder="6-digit TOTP code"
+                      className="h-11 w-full rounded-lg border border-[#0B5ED7] bg-blue-50/40 pr-3 pl-10 font-mono text-sm text-[#14202E] placeholder:text-slate-400 focus:border-[#0B5ED7] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B5ED7]/25"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-between text-xs">
                 <label className="flex cursor-pointer items-center gap-2 font-medium text-[#334155]">

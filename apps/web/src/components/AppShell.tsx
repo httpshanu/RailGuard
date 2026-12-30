@@ -6,12 +6,14 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  ShieldCheck,
   Smartphone,
   Ticket,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth, type NavSection } from '../auth/AuthContext';
+import { SecurityModal } from './SecurityModal';
 
 interface NavItem {
   section: NavSection;
@@ -33,6 +35,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, canAccess, logout } = useAuth();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
 
   const visibleNav = NAV_ITEMS.filter((item) => canAccess(item.section));
 
@@ -82,6 +85,14 @@ export function AppShell({ children }: { children: ReactNode }) {
             )}
             <button
               type="button"
+              onClick={() => setSecurityOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Security</span>
+            </button>
+            <button
+              type="button"
               onClick={handleLogout}
               className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
             >
@@ -126,20 +137,48 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <span className="font-mono font-semibold">{user.role}</span> · {user.email}
                 </div>
               )}
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
-              >
-                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Sign out</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    setSecurityOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Security</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/20 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+                >
+                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sign out</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
       </header>
 
+      {user?.mustChangePassword && (
+        <div className="border-b border-signal-amber/40 bg-signal-amber/15 px-4 py-2 text-center text-xs font-medium text-ink">
+          You are using a temporary password.{' '}
+          <button
+            type="button"
+            onClick={() => setSecurityOpen(true)}
+            className="font-semibold text-navy underline"
+          >
+            Update your password now
+          </button>
+          .
+        </div>
+      )}
+
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">{children}</main>
+      <SecurityModal open={securityOpen} onClose={() => setSecurityOpen(false)} />
     </div>
   );
 }

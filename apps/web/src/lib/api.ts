@@ -7,6 +7,7 @@ import type {
   FraudAlert,
   KeyMetadata,
   LoginResponse,
+  MfaSetupResponse,
   PaginatedTickets,
   RegisteredDevice,
   Role,
@@ -103,15 +104,33 @@ async function request<T>(path: string, options: RequestInit = {}, skipAuth = fa
 }
 
 export const api = {
-  login(email: string, password: string): Promise<LoginResponse> {
+  login(email: string, password: string, totpCode?: string): Promise<LoginResponse> {
     return request<LoginResponse>(
       '/auth/login',
       {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(totpCode ? { email, password, totpCode } : { email, password }),
       },
       true,
     );
+  },
+
+  setupMfa(): Promise<MfaSetupResponse> {
+    return request<MfaSetupResponse>('/auth/mfa/setup', { method: 'POST' });
+  },
+
+  enableMfa(totpCode: string): Promise<{ mfaEnabled: boolean }> {
+    return request<{ mfaEnabled: boolean }>('/auth/mfa/enable', {
+      method: 'POST',
+      body: JSON.stringify({ totpCode }),
+    });
+  },
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ ok: boolean; mustChangePassword: boolean }> {
+    return request<{ ok: boolean; mustChangePassword: boolean }>('/auth/password/change', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
   },
 
   getDashboard(params?: { from?: string; to?: string }): Promise<DashboardResponse> {
