@@ -308,4 +308,75 @@ describe('Production Hardening API Flows', () => {
     const alerts = await repo.listAlerts(1, 10);
     expect(alerts.items[0].eventId).toBeNull();
   });
+
+  it('supports self-service registration with pending approval and blocks SUPER_ADMIN signup', async () => {
+    // 1. Reject SUPER_ADMIN self-registration
+    const badRoleRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Rogue Admin',
+        email: 'rogue@railguard.dev',
+        password: 'StrongPassword123!',
+        requestedRole: 'SUPER_ADMIN',
+      });
+    expect(badRoleRes.status).toBe(400);
+
+    // 2. Valid TTE self-registration -> 201 with active: false
+    const regRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'New TTE Officer',
+        email: 'new.tte@railguard.dev',
+        password: 'StrongPassword123!',
+        requestedRole: 'TTE',
+      });
+    expect(regRes.status).toBe(201);
+    expect(regRes.body.active).toBe(false);
+    expect(regRes.body.role).toBe('TTE');
+    const newUserId = regRes.body.id as string;
+
+    // 3. Duplicate email -> 409 EMAIL_ALREADY_EXISTS
+    const dupRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({
+        name: 'Duplicate TTE',
+        email: 'new.tte@railguard.dev',
+        password: 'StrongPassword123!',
+        requestedRole: 'TTE',
+      });
+    expect(dupRes.status).toBe(409);
+    expect(dupRes.body.code).toBe('EMAIL_ALREADY_EXISTS');
+
+    // 4. Login before approval -> 403 ACCOUNT_PENDING (with valid password)
+    const pendingLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'new.tte@railguard.dev', password: 'StrongPassword123!' });
+    expect(pendingLogin.status).toBe(403);
+    expect(pendingLogin.body.code).toBe('ACCOUNT_PENDING');
+
+    // 5. Wrong password on pending account still returns 401 INVALID_CREDENTIALS
+    const wrongPassPending = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'new.tte@railguard.dev', password: 'WrongPassword123!' });
+    expect(wrongPassPending.status).toBe(401);
+
+    // 6. Super Admin approves user -> login succeeds
+    const adminLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'admin@railguard.dev', password: 'AdminPassword123!' });
+    expect(adminLogin.status).toBe(200);
+
+    const approveRes = await request(app)
+      .patch(`/api/v1/admin/users/${newUserId}`)
+      .set('Authorization', `Bearer ${adminLogin.body.accessToken}`)
+      .send({ active: true });
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.body.active).toBe(true);
+
+    const approvedLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'new.tte@railguard.dev', password: 'StrongPassword123!' });
+    expect(approvedLogin.status).toBe(200);
+    expect(approvedLogin.body.role).toBe('TTE');
+  });
 });

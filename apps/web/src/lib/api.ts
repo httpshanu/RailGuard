@@ -115,6 +115,29 @@ export const api = {
     );
   },
 
+  register(input: {
+    name: string;
+    email: string;
+    password: string;
+    requestedRole: 'TTE' | 'OPERATOR' | 'SECURITY_ADMIN';
+  }): Promise<{
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+    active: boolean;
+    message: string;
+  }> {
+    return request(
+      '/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+      true,
+    );
+  },
+
   setupMfa(): Promise<MfaSetupResponse> {
     return request<MfaSetupResponse>('/auth/mfa/setup', { method: 'POST' });
   },

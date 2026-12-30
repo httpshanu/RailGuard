@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Ban,
   BarChart3,
@@ -381,6 +381,13 @@ export function LoginPage() {
                 {loading ? 'Signing in...' : 'Login'}
               </button>
             </form>
+
+            <p className="mt-4 text-center text-xs text-slate-600">
+              New staff member?{' '}
+              <Link to="/register" className="font-semibold text-[#0B5ED7] hover:underline">
+                Request an account
+              </Link>
+            </p>
 
             <div className="mt-4 flex items-center justify-center gap-1.5 text-xs font-semibold text-[#1B6E43]">
               <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />

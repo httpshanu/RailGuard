@@ -71,6 +71,7 @@ export interface Repository {
     name: string;
     role: Role;
     passwordHash: string;
+    active?: boolean;
   }): Promise<Omit<UserRecord, 'passwordHash'>>;
   updateUser(
     id: string,
@@ -351,6 +352,7 @@ export class InMemoryRepository implements Repository {
     name: string;
     role: Role;
     passwordHash: string;
+    active?: boolean;
   }): Promise<Omit<UserRecord, 'passwordHash'>> {
     this.assertHealthy();
     const existing = await this.findUserByEmail(input.email);
@@ -363,7 +365,7 @@ export class InMemoryRepository implements Repository {
       name: input.name,
       role: input.role,
       passwordHash: input.passwordHash,
-      active: true,
+      active: input.active ?? true,
       createdAt: new Date().toISOString(),
       mfaEnabled: false,
       mfaSecret: null,
@@ -1186,15 +1188,16 @@ export class PostgresRepository implements Repository {
     name: string;
     role: Role;
     passwordHash: string;
+    active?: boolean;
   }): Promise<Omit<UserRecord, 'passwordHash'>> {
     const roleRes = await this.pool.query(`select id from roles where name = $1`, [input.role]);
     const roleId = roleRes.rows[0].id;
     const id = uuidv4();
     const res = await this.pool.query(
       `insert into users (id, role_id, name, email, password_hash, active)
-       values ($1, $2, $3, lower($4), $5, true)
+       values ($1, $2, $3, lower($4), $5, $6)
        returning id, email, name, active, created_at, mfa_enabled, must_change_password`,
-      [id, roleId, input.name, input.email, input.passwordHash]
+      [id, roleId, input.name, input.email, input.passwordHash, input.active ?? true]
     );
     const row = res.rows[0];
     return {

@@ -35,6 +35,13 @@ const LoginSchema = z.object({
   totpCode: z.string().min(6).max(8).optional(),
 });
 
+const RegisterSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  email: z.string().trim().email(),
+  password: z.string().min(10).max(128),
+  requestedRole: z.enum(['TTE', 'OPERATOR', 'SECURITY_ADMIN']).default('TTE'),
+});
+
 const EnableMfaSchema = z.object({
   totpCode: z.string().min(6).max(8),
 });
@@ -225,8 +232,13 @@ export function createApp(repo: Repository, config: AppConfig) {
 
     try {
       const user = await repo.findUserByEmail(parsed.data.email);
-      if (!user || !user.active || !bcrypt.compareSync(parsed.data.password, user.passwordHash)) {
+      if (!user || !bcrypt.compareSync(parsed.data.password, user.passwordHash)) {
         sendError(res, req, 401, 'INVALID_CREDENTIALS', 'Invalid email or password');
+        return;
+      }
+
+      if (!user.active) {
+        sendError(res, req, 403, 'ACCOUNT_PENDING', 'Account is pending administrator approval');
         return;
       }
 
@@ -268,6 +280,47 @@ export function createApp(repo: Repository, config: AppConfig) {
       });
     } catch {
       sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Authentication service unavailable');
+    }
+  });
+
+  router.post('/auth/register', loginLimiter, async (req, res) => {
+    const parsed = RegisterSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(res, req, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid registration input');
+      return;
+    }
+
+    try {
+      const passwordHash = bcrypt.hashSync(parsed.data.password, 10);
+      const created = await repo.createUser({
+        name: parsed.data.name,
+        email: parsed.data.email,
+        role: parsed.data.requestedRole,
+        passwordHash,
+        active: false,
+      });
+
+      await repo.appendAuditLog(created.id, 'USER_REGISTERED', created.id, {
+        email: created.email,
+        requestedRole: created.role,
+      });
+
+      res.status(201).json({
+        id: created.id,
+        email: created.email,
+        name: created.name,
+        role: created.role,
+        active: created.active,
+        message: 'Registration submitted. A Super Admin must approve your account before login.',
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : '';
+      const pgCode = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
+      if (message === 'EMAIL_EXISTS' || pgCode === '23505') {
+        sendError(res, req, 409, 'EMAIL_ALREADY_EXISTS', 'An account with this email already exists');
+        return;
+      }
+      sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Registration service unavailable');
     }
   });
 

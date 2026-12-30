@@ -121,6 +121,13 @@ export function UsersPage() {
         </div>
       )}
 
+      {!loading && users.some((u) => !u.active) && (
+        <div className="rounded-[6px] border border-signal-amber/40 bg-signal-amber/15 px-4 py-2.5 text-xs font-medium text-ink">
+          {users.filter((u) => !u.active).length} account(s) are currently inactive or pending approval. Click{' '}
+          <span className="font-semibold">Approve / Enable</span> to grant access.
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-[6px] border border-border bg-surface">
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-sm">
@@ -181,7 +188,7 @@ export function UsersPage() {
                             : 'bg-signal-green text-white hover:bg-signal-green/90'
                         }`}
                       >
-                        {u.active ? 'Disable' : 'Enable'}
+                        {u.active ? 'Disable' : 'Approve / Enable'}
                       </button>
                     </td>
                   </tr>
