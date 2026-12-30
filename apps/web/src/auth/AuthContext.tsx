@@ -17,6 +17,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   sessionMessage: string | null;
   login: (email: string, password: string, totpCode?: string) => Promise<SessionUser>;
+  loginWithGoogle: (idToken: string, totpCode?: string) => Promise<SessionUser>;
   logout: (message?: string) => void;
   updateSessionFlags: (patch: { mfaEnabled?: boolean; mustChangePassword?: boolean }) => void;
   clearSessionMessage: () => void;
@@ -78,10 +79,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, [logout]);
 
-  const login = useCallback(async (email: string, password: string, totpCode?: string) => {
-    const res = await api.login(email.trim(), password, totpCode?.trim() || undefined);
+  const persistSession = useCallback((res: Awaited<ReturnType<typeof api.login>>, fallbackEmail?: string) => {
     const sessionUser: SessionUser = {
-      email: res.user?.email || email.trim(),
+      email: res.user?.email || fallbackEmail || '',
       name: res.user?.name,
       role: res.role,
       mfaEnabled: res.user?.mfaEnabled,
@@ -94,6 +94,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(sessionUser);
     return sessionUser;
   }, []);
+
+  const login = useCallback(
+    async (email: string, password: string, totpCode?: string) => {
+      const res = await api.login(email.trim(), password, totpCode?.trim() || undefined);
+      return persistSession(res, email.trim());
+    },
+    [persistSession],
+  );
+
+  const loginWithGoogle = useCallback(
+    async (idToken: string, totpCode?: string) => {
+      const res = await api.loginWithGoogle(idToken, totpCode?.trim() || undefined);
+      return persistSession(res);
+    },
+    [persistSession],
+  );
 
   const updateSessionFlags = useCallback(
     (patch: { mfaEnabled?: boolean; mustChangePassword?: boolean }) => {
@@ -123,12 +139,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAuthenticated: Boolean(user),
       sessionMessage,
       login,
+      loginWithGoogle,
       logout,
       updateSessionFlags,
       clearSessionMessage,
       canAccess,
     }),
-    [user, sessionMessage, login, logout, updateSessionFlags, clearSessionMessage, canAccess],
+    [user, sessionMessage, login, loginWithGoogle, logout, updateSessionFlags, clearSessionMessage, canAccess],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

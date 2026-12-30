@@ -19,6 +19,7 @@ async function main() {
     keyEncryptionKey: config.keyEncryptionKey,
     corsOrigins: config.corsOrigins,
     rateLimitDisable: config.rateLimitDisable,
+    googleClientId: config.googleClientId,
   });
 
   let retentionTimer: NodeJS.Timeout | null = null;

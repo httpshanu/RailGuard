@@ -379,4 +379,60 @@ describe('Production Hardening API Flows', () => {
     expect(approvedLogin.status).toBe(200);
     expect(approvedLogin.body.role).toBe('TTE');
   });
+
+  it('supports Sign in with Google with pending approval for new accounts', async () => {
+    // 1. Unconfigured Google Sign-In returns 503
+    const unconfiguredRes = await request(app)
+      .post('/api/v1/auth/google')
+      .send({ idToken: 'x'.repeat(24) });
+    expect(unconfiguredRes.status).toBe(503);
+    expect(unconfiguredRes.body.code).toBe('GOOGLE_AUTH_NOT_CONFIGURED');
+
+    // 2. App with mocked Google ID token verifier
+    const googleApp = createApp(repo, {
+      nodeEnv: 'test',
+      jwtSecret: JWT_SECRET,
+      keyEncryptionKey: MASTER_KEY,
+      corsOrigins: ['http://localhost:5173'],
+      rateLimitDisable: true,
+      googleClientId: 'test-google-client-id.apps.googleusercontent.com',
+      verifyGoogleIdToken: async (idToken) => {
+        if (idToken === 'valid-google-id-token-for-testing') {
+          return {
+            email: 'google.staff@railguard.dev',
+            emailVerified: true,
+            name: 'Google Staff',
+          };
+        }
+        throw new Error('Invalid token');
+      },
+    });
+
+    // 3. Invalid Google token -> 401
+    const badTokenRes = await request(googleApp)
+      .post('/api/v1/auth/google')
+      .send({ idToken: 'invalid-google-id-token-for-testing' });
+    expect(badTokenRes.status).toBe(401);
+    expect(badTokenRes.body.code).toBe('INVALID_GOOGLE_TOKEN');
+
+    // 4. First-time Google login auto-creates inactive user and returns 403 ACCOUNT_PENDING
+    const firstGoogleRes = await request(googleApp)
+      .post('/api/v1/auth/google')
+      .send({ idToken: 'valid-google-id-token-for-testing' });
+    expect(firstGoogleRes.status).toBe(403);
+    expect(firstGoogleRes.body.code).toBe('ACCOUNT_PENDING');
+
+    const createdUser = await repo.findUserByEmail('google.staff@railguard.dev');
+    expect(createdUser).not.toBeNull();
+    expect(createdUser!.active).toBe(false);
+
+    // 5. Super Admin approves user -> Google Sign-In succeeds with JWT
+    await repo.updateUser(createdUser!.id, { active: true });
+    const approvedGoogleRes = await request(googleApp)
+      .post('/api/v1/auth/google')
+      .send({ idToken: 'valid-google-id-token-for-testing' });
+    expect(approvedGoogleRes.status).toBe(200);
+    expect(approvedGoogleRes.body.accessToken).toBeTruthy();
+    expect(approvedGoogleRes.body.user.email).toBe('google.staff@railguard.dev');
+  });
 });

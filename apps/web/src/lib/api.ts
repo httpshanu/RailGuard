@@ -115,6 +115,17 @@ export const api = {
     );
   },
 
+  loginWithGoogle(idToken: string, totpCode?: string): Promise<LoginResponse> {
+    return request<LoginResponse>(
+      '/auth/google',
+      {
+        method: 'POST',
+        body: JSON.stringify(totpCode ? { idToken, totpCode } : { idToken }),
+      },
+      true,
+    );
+  },
+
   register(input: {
     name: string;
     email: string;

@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import { OAuth2Client } from 'google-auth-library';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
@@ -21,17 +23,30 @@ import { generateTicketPdf, PdfFormat } from './services/pdfService';
 import { evaluateAndRecordScan } from './services/verificationService';
 import { AlertStatus, Role, TicketWithSignature } from './types';
 
+export interface GoogleTokenIdentity {
+  email: string;
+  emailVerified: boolean;
+  name?: string;
+}
+
 export interface AppConfig {
   nodeEnv?: string;
   jwtSecret: string;
   keyEncryptionKey: Buffer;
   corsOrigins: string[];
   rateLimitDisable?: boolean;
+  googleClientId?: string;
+  verifyGoogleIdToken?: (idToken: string, audience: string) => Promise<GoogleTokenIdentity>;
 }
 
 const LoginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
+  totpCode: z.string().min(6).max(8).optional(),
+});
+
+const GoogleLoginSchema = z.object({
+  idToken: z.string().min(20),
   totpCode: z.string().min(6).max(8).optional(),
 });
 
@@ -222,6 +237,58 @@ export function createApp(repo: Repository, config: AppConfig) {
     }
   });
 
+  function issueAuthSession(user: {
+    id: string;
+    email: string;
+    name: string;
+    role: Role;
+    mfaEnabled?: boolean;
+    mustChangePassword?: boolean;
+  }) {
+    const accessToken = jwt.sign(
+      { sub: user.id, email: user.email, role: user.role, type: 'access' },
+      config.jwtSecret,
+      { algorithm: 'HS256', expiresIn: '12h' }
+    );
+    const refreshToken = jwt.sign(
+      { sub: user.id, email: user.email, role: user.role, type: 'refresh' },
+      config.jwtSecret,
+      { algorithm: 'HS256', expiresIn: '7d' }
+    );
+    return {
+      accessToken,
+      refreshToken,
+      role: user.role,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
+        mfaEnabled: Boolean(user.mfaEnabled),
+        mustChangePassword: Boolean(user.mustChangePassword),
+      },
+    };
+  }
+
+  const googleOAuthClient = config.googleClientId ? new OAuth2Client(config.googleClientId) : null;
+  const verifyGoogleToken =
+    config.verifyGoogleIdToken ??
+    (async (idToken: string, audience: string): Promise<GoogleTokenIdentity> => {
+      if (!googleOAuthClient) {
+        throw new Error('GOOGLE_AUTH_NOT_CONFIGURED');
+      }
+      const ticket = await googleOAuthClient.verifyIdToken({ idToken, audience });
+      const payload = ticket.getPayload();
+      if (!payload?.email) {
+        throw new Error('INVALID_GOOGLE_TOKEN');
+      }
+      return {
+        email: payload.email,
+        emailVerified: Boolean(payload.email_verified),
+        name: payload.name,
+      };
+    });
+
   // Auth
   router.post('/auth/login', loginLimiter, async (req, res) => {
     const parsed = LoginSchema.safeParse(req.body);
@@ -253,33 +320,84 @@ export function createApp(repo: Repository, config: AppConfig) {
         }
       }
 
-      const accessToken = jwt.sign(
-        { sub: user.id, email: user.email, role: user.role, type: 'access' },
-        config.jwtSecret,
-        { algorithm: 'HS256', expiresIn: '12h' }
-      );
-      const refreshToken = jwt.sign(
-        { sub: user.id, email: user.email, role: user.role, type: 'refresh' },
-        config.jwtSecret,
-        { algorithm: 'HS256', expiresIn: '7d' }
-      );
-
       await repo.appendAuditLog(user.id, 'USER_LOGIN', user.id, { email: user.email });
-      res.status(200).json({
-        accessToken,
-        refreshToken,
-        role: user.role,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          role: user.role,
-          mfaEnabled: Boolean(user.mfaEnabled),
-          mustChangePassword: Boolean(user.mustChangePassword),
-        },
-      });
+      res.status(200).json(issueAuthSession(user));
     } catch {
       sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Authentication service unavailable');
+    }
+  });
+
+  router.post('/auth/google', loginLimiter, async (req, res) => {
+    const parsed = GoogleLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(res, req, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid Google token');
+      return;
+    }
+
+    const audience = config.googleClientId ?? '';
+    if (!audience && !config.verifyGoogleIdToken) {
+      sendError(res, req, 503, 'GOOGLE_AUTH_NOT_CONFIGURED', 'Google Sign-In is not configured on this server');
+      return;
+    }
+
+    let identity: GoogleTokenIdentity;
+    try {
+      identity = await verifyGoogleToken(parsed.data.idToken, audience);
+    } catch {
+      sendError(res, req, 401, 'INVALID_GOOGLE_TOKEN', 'Invalid or expired Google credential');
+      return;
+    }
+
+    if (!identity.emailVerified) {
+      sendError(res, req, 401, 'INVALID_GOOGLE_TOKEN', 'Google account email is not verified');
+      return;
+    }
+
+    try {
+      const existing = await repo.findUserByEmail(identity.email);
+      if (!existing) {
+        const randomPasswordHash = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+        const created = await repo.createUser({
+          email: identity.email,
+          name: identity.name?.trim() || identity.email.split('@')[0] || 'RailGuard Staff',
+          role: 'TTE',
+          passwordHash: randomPasswordHash,
+          active: false,
+        });
+        await repo.appendAuditLog(created.id, 'USER_REGISTERED_GOOGLE', created.id, {
+          email: created.email,
+          requestedRole: created.role,
+        });
+        sendError(
+          res,
+          req,
+          403,
+          'ACCOUNT_PENDING',
+          'Google account registered. A Super Admin must approve your account before login.'
+        );
+        return;
+      }
+
+      if (!existing.active) {
+        sendError(res, req, 403, 'ACCOUNT_PENDING', 'Account is pending administrator approval');
+        return;
+      }
+
+      if (existing.mfaEnabled) {
+        if (!parsed.data.totpCode) {
+          sendError(res, req, 403, 'MFA_REQUIRED', 'TOTP code required');
+          return;
+        }
+        if (!existing.mfaSecret || !verifyTotpCode(existing.mfaSecret, parsed.data.totpCode)) {
+          sendError(res, req, 401, 'INVALID_TOTP', 'Invalid TOTP code');
+          return;
+        }
+      }
+
+      await repo.appendAuditLog(existing.id, 'USER_LOGIN_GOOGLE', existing.id, { email: existing.email });
+      res.status(200).json(issueAuthSession(existing));
+    } catch {
+      sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Google authentication service unavailable');
     }
   });
 

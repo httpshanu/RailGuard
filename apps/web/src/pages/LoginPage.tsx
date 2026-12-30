@@ -16,6 +16,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { getDefaultRouteForRole, useAuth } from '../auth/AuthContext';
+import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { ApiError } from '../lib/api';
 
 type RoleOption = {
@@ -40,7 +41,7 @@ const FEATURE_PILLS = [
 ];
 
 export function LoginPage() {
-  const { login, sessionMessage, clearSessionMessage } = useAuth();
+  const { login, loginWithGoogle, sessionMessage, clearSessionMessage } = useAuth();
   const navigate = useNavigate();
 
   const [selectedRole, setSelectedRole] = useState<RoleOption['id']>('SUPER_ADMIN');
@@ -86,6 +87,30 @@ export function LoginPage() {
         }
       } else {
         setError('Unable to reach the authentication service.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleGoogleCredential = async (idToken: string) => {
+    setError(null);
+    setInfoNote(null);
+    clearSessionMessage();
+    setLoading(true);
+    try {
+      const loggedInUser = await loginWithGoogle(idToken, mfaRequired ? totpCode : undefined);
+      navigate(getDefaultRouteForRole(loggedInUser.role), { replace: true });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'MFA_REQUIRED') {
+          setMfaRequired(true);
+          setError('Enter the 6-digit TOTP code from your authenticator app, then click Google Sign-In again.');
+        } else {
+          setError(err.message);
+        }
+      } else {
+        setError('Unable to reach the Google authentication service.');
       }
     } finally {
       setLoading(false);
@@ -381,6 +406,23 @@ export function LoginPage() {
                 {loading ? 'Signing in...' : 'Login'}
               </button>
             </form>
+
+            <div className="my-4 flex items-center gap-3">
+              <div className="h-px flex-1 bg-slate-200" />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                or
+              </span>
+              <div className="h-px flex-1 bg-slate-200" />
+            </div>
+
+            <GoogleSignInButton
+              onCredential={(idToken) => void handleGoogleCredential(idToken)}
+              onUnconfiguredClick={() =>
+                setInfoNote(
+                  'Set VITE_GOOGLE_CLIENT_ID and GOOGLE_CLIENT_ID in .env to enable Google Sign-In.'
+                )
+              }
+            />
 
             <p className="mt-4 text-center text-xs text-slate-600">
               New staff member?{' '}
