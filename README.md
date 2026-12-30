@@ -40,7 +40,7 @@ RailGuard/
    ```
 
 3. **Initialize & seed PostgreSQL** (when using `DATABASE_URL`)
-   - Run `database/migrations/001_neon_init.sql` (or `001_init.sql` on Supabase).
+   - Run `database/migrations/001_neon_init.sql` (or `001_init.sql` on Supabase), followed by `database/migrations/002_prod_hardening.sql`.
    - Seed initial checkpoints, signing key, and dev users:
      ```bash
      npm exec --workspace=backend -- tsx src/db/seed.ts
