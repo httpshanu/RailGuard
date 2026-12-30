@@ -18,6 +18,7 @@ interface AuthContextValue {
   sessionMessage: string | null;
   login: (email: string, password: string, totpCode?: string) => Promise<SessionUser>;
   loginWithGoogle: (idToken: string, totpCode?: string) => Promise<SessionUser>;
+  loginWithFirebase: (idToken: string, totpCode?: string) => Promise<SessionUser>;
   logout: (message?: string) => void;
   updateSessionFlags: (patch: { mfaEnabled?: boolean; mustChangePassword?: boolean }) => void;
   clearSessionMessage: () => void;
@@ -111,6 +112,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [persistSession],
   );
 
+  const loginWithFirebase = useCallback(
+    async (idToken: string, totpCode?: string) => {
+      const res = await api.loginWithFirebase(idToken, totpCode?.trim() || undefined);
+      return persistSession(res);
+    },
+    [persistSession],
+  );
+
   const updateSessionFlags = useCallback(
     (patch: { mfaEnabled?: boolean; mustChangePassword?: boolean }) => {
       setUser((prev) => {
@@ -140,12 +149,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionMessage,
       login,
       loginWithGoogle,
+      loginWithFirebase,
       logout,
       updateSessionFlags,
       clearSessionMessage,
       canAccess,
     }),
-    [user, sessionMessage, login, loginWithGoogle, logout, updateSessionFlags, clearSessionMessage, canAccess],
+    [
+      user,
+      sessionMessage,
+      login,
+      loginWithGoogle,
+      loginWithFirebase,
+      logout,
+      updateSessionFlags,
+      clearSessionMessage,
+      canAccess,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

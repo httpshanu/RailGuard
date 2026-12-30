@@ -20,6 +20,8 @@ async function main() {
     corsOrigins: config.corsOrigins,
     rateLimitDisable: config.rateLimitDisable,
     googleClientId: config.googleClientId,
+    firebaseProjectId: config.firebaseProjectId,
+    firebaseServiceAccountJson: config.firebaseServiceAccountJson,
   });
 
   let retentionTimer: NodeJS.Timeout | null = null;

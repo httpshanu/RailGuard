@@ -435,4 +435,54 @@ describe('Production Hardening API Flows', () => {
     expect(approvedGoogleRes.body.accessToken).toBeTruthy();
     expect(approvedGoogleRes.body.user.email).toBe('google.staff@railguard.dev');
   });
+
+  it('supports Firebase Auth ID token login with pending approval for new accounts', async () => {
+    const unconfiguredRes = await request(app)
+      .post('/api/v1/auth/firebase')
+      .send({ idToken: 'x'.repeat(24) });
+    expect(unconfiguredRes.status).toBe(503);
+    expect(unconfiguredRes.body.code).toBe('FIREBASE_AUTH_NOT_CONFIGURED');
+
+    const fbApp = createApp(repo, {
+      nodeEnv: 'test',
+      jwtSecret: JWT_SECRET,
+      keyEncryptionKey: MASTER_KEY,
+      corsOrigins: ['http://localhost:5173'],
+      rateLimitDisable: true,
+      verifyFirebaseIdToken: async (idToken) => {
+        if (idToken === 'valid-firebase-id-token-for-testing') {
+          return {
+            email: 'firebase.staff@railguard.dev',
+            emailVerified: true,
+            name: 'Firebase Staff',
+          };
+        }
+        throw new Error('Invalid Firebase token');
+      },
+    });
+
+    const badRes = await request(fbApp)
+      .post('/api/v1/auth/firebase')
+      .send({ idToken: 'invalid-firebase-id-token-for-testing' });
+    expect(badRes.status).toBe(401);
+    expect(badRes.body.code).toBe('INVALID_FIREBASE_TOKEN');
+
+    const pendingRes = await request(fbApp)
+      .post('/api/v1/auth/firebase')
+      .send({ idToken: 'valid-firebase-id-token-for-testing' });
+    expect(pendingRes.status).toBe(403);
+    expect(pendingRes.body.code).toBe('ACCOUNT_PENDING');
+
+    const created = await repo.findUserByEmail('firebase.staff@railguard.dev');
+    expect(created).not.toBeNull();
+    expect(created!.active).toBe(false);
+
+    await repo.updateUser(created!.id, { active: true });
+    const approvedRes = await request(fbApp)
+      .post('/api/v1/auth/firebase')
+      .send({ idToken: 'valid-firebase-id-token-for-testing' });
+    expect(approvedRes.status).toBe(200);
+    expect(approvedRes.body.accessToken).toBeTruthy();
+    expect(approvedRes.body.user.email).toBe('firebase.staff@railguard.dev');
+  });
 });

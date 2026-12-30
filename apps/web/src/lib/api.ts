@@ -126,6 +126,17 @@ export const api = {
     );
   },
 
+  loginWithFirebase(idToken: string, totpCode?: string): Promise<LoginResponse> {
+    return request<LoginResponse>(
+      '/auth/firebase',
+      {
+        method: 'POST',
+        body: JSON.stringify(totpCode ? { idToken, totpCode } : { idToken }),
+      },
+      true,
+    );
+  },
+
   register(input: {
     name: string;
     email: string;

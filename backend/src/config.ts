@@ -44,5 +44,7 @@ export function getConfig() {
     kmsProvider: process.env.KMS_PROVIDER ?? 'local',
     enableRetentionCron: process.env.ENABLE_RETENTION_CRON === 'true',
     googleClientId: (process.env.GOOGLE_CLIENT_ID ?? '').trim(),
+    firebaseProjectId: (process.env.FIREBASE_PROJECT_ID ?? '').trim(),
+    firebaseServiceAccountJson: (process.env.FIREBASE_SERVICE_ACCOUNT_JSON ?? '').trim(),
   };
 }

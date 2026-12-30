@@ -3,6 +3,15 @@ import bcrypt from 'bcryptjs';
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import {
+  applicationDefault,
+  cert,
+  getApps,
+  initializeApp,
+  type App as FirebaseApp,
+  type ServiceAccount,
+} from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { OAuth2Client } from 'google-auth-library';
 import helmet from 'helmet';
 import jwt from 'jsonwebtoken';
@@ -37,6 +46,9 @@ export interface AppConfig {
   rateLimitDisable?: boolean;
   googleClientId?: string;
   verifyGoogleIdToken?: (idToken: string, audience: string) => Promise<GoogleTokenIdentity>;
+  firebaseProjectId?: string;
+  firebaseServiceAccountJson?: string;
+  verifyFirebaseIdToken?: (idToken: string) => Promise<GoogleTokenIdentity>;
 }
 
 const LoginSchema = z.object({
@@ -289,6 +301,105 @@ export function createApp(repo: Repository, config: AppConfig) {
       };
     });
 
+  let firebaseApp: FirebaseApp | null = null;
+  if (config.firebaseProjectId || config.firebaseServiceAccountJson) {
+    const appName = `railguard-${config.firebaseProjectId || 'default'}`;
+    const existingApp = getApps().find((a) => a.name === appName);
+    if (existingApp) {
+      firebaseApp = existingApp;
+    } else if (config.firebaseServiceAccountJson) {
+      const parsedCred = JSON.parse(config.firebaseServiceAccountJson) as ServiceAccount;
+      firebaseApp = initializeApp(
+        {
+          credential: cert(parsedCred),
+          projectId: config.firebaseProjectId || parsedCred.projectId,
+        },
+        appName
+      );
+    } else {
+      firebaseApp = initializeApp(
+        {
+          credential: applicationDefault(),
+          projectId: config.firebaseProjectId,
+        },
+        appName
+      );
+    }
+  }
+
+  const verifyFirebaseToken =
+    config.verifyFirebaseIdToken ??
+    (async (idToken: string): Promise<GoogleTokenIdentity> => {
+      if (!firebaseApp) {
+        throw new Error('FIREBASE_AUTH_NOT_CONFIGURED');
+      }
+      const decoded = await getAuth(firebaseApp).verifyIdToken(idToken, true);
+      if (!decoded.email) {
+        throw new Error('INVALID_FIREBASE_TOKEN');
+      }
+      return {
+        email: decoded.email,
+        emailVerified: Boolean(decoded.email_verified),
+        name: typeof decoded.name === 'string' ? decoded.name : undefined,
+      };
+    });
+
+  async function completeFederatedLogin(
+    req: Request,
+    res: Response,
+    identity: GoogleTokenIdentity,
+    totpCode: string | undefined,
+    provider: 'GOOGLE' | 'FIREBASE'
+  ): Promise<void> {
+    if (!identity.emailVerified) {
+      sendError(res, req, 401, `INVALID_${provider}_TOKEN`, `${provider} account email is not verified`);
+      return;
+    }
+
+    const existing = await repo.findUserByEmail(identity.email);
+    if (!existing) {
+      const randomPasswordHash = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+      const created = await repo.createUser({
+        email: identity.email,
+        name: identity.name?.trim() || identity.email.split('@')[0] || 'RailGuard Staff',
+        role: 'TTE',
+        passwordHash: randomPasswordHash,
+        active: false,
+      });
+      await repo.appendAuditLog(created.id, `USER_REGISTERED_${provider}`, created.id, {
+        email: created.email,
+        requestedRole: created.role,
+      });
+      sendError(
+        res,
+        req,
+        403,
+        'ACCOUNT_PENDING',
+        `${provider === 'GOOGLE' ? 'Google' : 'Firebase'} account registered. A Super Admin must approve your account before login.`
+      );
+      return;
+    }
+
+    if (!existing.active) {
+      sendError(res, req, 403, 'ACCOUNT_PENDING', 'Account is pending administrator approval');
+      return;
+    }
+
+    if (existing.mfaEnabled) {
+      if (!totpCode) {
+        sendError(res, req, 403, 'MFA_REQUIRED', 'TOTP code required');
+        return;
+      }
+      if (!existing.mfaSecret || !verifyTotpCode(existing.mfaSecret, totpCode)) {
+        sendError(res, req, 401, 'INVALID_TOTP', 'Invalid TOTP code');
+        return;
+      }
+    }
+
+    await repo.appendAuditLog(existing.id, `USER_LOGIN_${provider}`, existing.id, { email: existing.email });
+    res.status(200).json(issueAuthSession(existing));
+  }
+
   // Auth
   router.post('/auth/login', loginLimiter, async (req, res) => {
     const parsed = LoginSchema.safeParse(req.body);
@@ -348,56 +459,37 @@ export function createApp(repo: Repository, config: AppConfig) {
       return;
     }
 
-    if (!identity.emailVerified) {
-      sendError(res, req, 401, 'INVALID_GOOGLE_TOKEN', 'Google account email is not verified');
+    try {
+      await completeFederatedLogin(req, res, identity, parsed.data.totpCode, 'GOOGLE');
+    } catch {
+      sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Google authentication service unavailable');
+    }
+  });
+
+  router.post('/auth/firebase', loginLimiter, async (req, res) => {
+    const parsed = GoogleLoginSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(res, req, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid Firebase token');
+      return;
+    }
+
+    if (!firebaseApp && !config.verifyFirebaseIdToken) {
+      sendError(res, req, 503, 'FIREBASE_AUTH_NOT_CONFIGURED', 'Firebase Auth is not configured on this server');
+      return;
+    }
+
+    let identity: GoogleTokenIdentity;
+    try {
+      identity = await verifyFirebaseToken(parsed.data.idToken);
+    } catch {
+      sendError(res, req, 401, 'INVALID_FIREBASE_TOKEN', 'Invalid or expired Firebase credential');
       return;
     }
 
     try {
-      const existing = await repo.findUserByEmail(identity.email);
-      if (!existing) {
-        const randomPasswordHash = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
-        const created = await repo.createUser({
-          email: identity.email,
-          name: identity.name?.trim() || identity.email.split('@')[0] || 'RailGuard Staff',
-          role: 'TTE',
-          passwordHash: randomPasswordHash,
-          active: false,
-        });
-        await repo.appendAuditLog(created.id, 'USER_REGISTERED_GOOGLE', created.id, {
-          email: created.email,
-          requestedRole: created.role,
-        });
-        sendError(
-          res,
-          req,
-          403,
-          'ACCOUNT_PENDING',
-          'Google account registered. A Super Admin must approve your account before login.'
-        );
-        return;
-      }
-
-      if (!existing.active) {
-        sendError(res, req, 403, 'ACCOUNT_PENDING', 'Account is pending administrator approval');
-        return;
-      }
-
-      if (existing.mfaEnabled) {
-        if (!parsed.data.totpCode) {
-          sendError(res, req, 403, 'MFA_REQUIRED', 'TOTP code required');
-          return;
-        }
-        if (!existing.mfaSecret || !verifyTotpCode(existing.mfaSecret, parsed.data.totpCode)) {
-          sendError(res, req, 401, 'INVALID_TOTP', 'Invalid TOTP code');
-          return;
-        }
-      }
-
-      await repo.appendAuditLog(existing.id, 'USER_LOGIN_GOOGLE', existing.id, { email: existing.email });
-      res.status(200).json(issueAuthSession(existing));
+      await completeFederatedLogin(req, res, identity, parsed.data.totpCode, 'FIREBASE');
     } catch {
-      sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Google authentication service unavailable');
+      sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Firebase authentication service unavailable');
     }
   });
 

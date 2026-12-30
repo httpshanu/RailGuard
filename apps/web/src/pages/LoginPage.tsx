@@ -18,6 +18,7 @@ import {
 import { getDefaultRouteForRole, useAuth } from '../auth/AuthContext';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { ApiError } from '../lib/api';
+import { isFirebaseConfigured, signInWithFirebaseGoogle } from '../lib/firebase';
 
 type RoleOption = {
   id: 'SUPER_ADMIN' | 'OPERATOR' | 'TTE' | 'SECURITY_ADMIN';
@@ -41,7 +42,7 @@ const FEATURE_PILLS = [
 ];
 
 export function LoginPage() {
-  const { login, loginWithGoogle, sessionMessage, clearSessionMessage } = useAuth();
+  const { login, loginWithGoogle, loginWithFirebase, sessionMessage, clearSessionMessage } = useAuth();
   const navigate = useNavigate();
 
   const [selectedRole, setSelectedRole] = useState<RoleOption['id']>('SUPER_ADMIN');
@@ -93,13 +94,14 @@ export function LoginPage() {
     }
   };
 
-  const handleGoogleCredential = async (idToken: string) => {
+  const handleFirebaseGoogleSignIn = async () => {
     setError(null);
     setInfoNote(null);
     clearSessionMessage();
     setLoading(true);
     try {
-      const loggedInUser = await loginWithGoogle(idToken, mfaRequired ? totpCode : undefined);
+      const idToken = await signInWithFirebaseGoogle();
+      const loggedInUser = await loginWithFirebase(idToken, mfaRequired ? totpCode : undefined);
       navigate(getDefaultRouteForRole(loggedInUser.role), { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
@@ -110,7 +112,7 @@ export function LoginPage() {
           setError(err.message);
         }
       } else {
-        setError('Unable to reach the Google authentication service.');
+        setError(err instanceof Error ? err.message : 'Firebase Google Sign-In failed.');
       }
     } finally {
       setLoading(false);
@@ -415,14 +417,45 @@ export function LoginPage() {
               <div className="h-px flex-1 bg-slate-200" />
             </div>
 
-            <GoogleSignInButton
-              onCredential={(idToken) => void handleGoogleCredential(idToken)}
-              onUnconfiguredClick={() =>
-                setInfoNote(
-                  'Set VITE_GOOGLE_CLIENT_ID and GOOGLE_CLIENT_ID in .env to enable Google Sign-In.'
-                )
-              }
-            />
+            {isFirebaseConfigured() ? (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleFirebaseGoogleSignIn()}
+                className="flex h-11 w-full items-center justify-center gap-2.5 rounded-lg border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <span>Continue with Google (Firebase)</span>
+              </button>
+            ) : (
+              <GoogleSignInButton
+                onCredential={(idToken) => {
+                  setError(null);
+                  setInfoNote(null);
+                  clearSessionMessage();
+                  setLoading(true);
+                  void loginWithGoogle(idToken, mfaRequired ? totpCode : undefined)
+                    .then((loggedInUser) => {
+                      navigate(getDefaultRouteForRole(loggedInUser.role), { replace: true });
+                    })
+                    .catch((err) => {
+                      if (err instanceof ApiError && err.code === 'MFA_REQUIRED') {
+                        setMfaRequired(true);
+                        setError('Enter the 6-digit TOTP code from your authenticator app, then click Google Sign-In again.');
+                      } else if (err instanceof ApiError) {
+                        setError(err.message);
+                      } else {
+                        setError('Unable to reach the Google authentication service.');
+                      }
+                    })
+                    .finally(() => setLoading(false));
+                }}
+                onUnconfiguredClick={() =>
+                  setInfoNote(
+                    'Set VITE_FIREBASE_* (for Firebase Auth) or VITE_GOOGLE_CLIENT_ID in .env to enable Google Sign-In.'
+                  )
+                }
+              />
+            )}
 
             <p className="mt-4 text-center text-xs text-slate-600">
               New staff member?{' '}
