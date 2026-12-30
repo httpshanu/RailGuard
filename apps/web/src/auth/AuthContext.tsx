@@ -1,0 +1,111 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { api, REFRESH_KEY, SESSION_USER_KEY, setUnauthorizedHandler, TOKEN_KEY } from '../lib/api';
+import type { Role } from '../types/api';
+
+export type NavSection = 'dashboard' | 'tickets' | 'alerts' | 'devices' | 'keys' | 'users';
+
+export interface SessionUser {
+  email: string;
+  name?: string;
+  role: Role;
+}
+
+interface AuthContextValue {
+  user: SessionUser | null;
+  isAuthenticated: boolean;
+  sessionMessage: string | null;
+  login: (email: string, password: string) => Promise<void>;
+  logout: (message?: string) => void;
+  clearSessionMessage: () => void;
+  canAccess: (section: NavSection) => boolean;
+}
+
+const ROLE_ACCESS: Record<Role, NavSection[]> = {
+  SUPER_ADMIN: ['dashboard', 'tickets', 'alerts', 'devices', 'keys', 'users'],
+  OPERATOR: ['dashboard', 'tickets'],
+  SECURITY_ADMIN: ['dashboard', 'alerts', 'devices', 'keys'],
+  TTE: ['dashboard'],
+};
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+function loadStoredUser(): SessionUser | null {
+  try {
+    const token = localStorage.getItem(TOKEN_KEY);
+    const raw = localStorage.getItem(SESSION_USER_KEY);
+    if (!token || !raw) return null;
+    const parsed = JSON.parse(raw) as SessionUser;
+    if (!parsed.email || !parsed.role) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<SessionUser | null>(() => loadStoredUser());
+  const [sessionMessage, setSessionMessage] = useState<string | null>(null);
+
+  const logout = useCallback((message?: string) => {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+    localStorage.removeItem(SESSION_USER_KEY);
+    setUser(null);
+    if (message) {
+      setSessionMessage(message);
+    }
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      logout('Session expired. Sign in again.');
+    });
+  }, [logout]);
+
+  const login = useCallback(async (email: string, password: string) => {
+    const res = await api.login(email.trim(), password);
+    const sessionUser: SessionUser = {
+      email: res.user?.email || email.trim(),
+      name: res.user?.name,
+      role: res.role,
+    };
+    localStorage.setItem(TOKEN_KEY, res.accessToken);
+    localStorage.setItem(REFRESH_KEY, res.refreshToken);
+    localStorage.setItem(SESSION_USER_KEY, JSON.stringify(sessionUser));
+    setSessionMessage(null);
+    setUser(sessionUser);
+  }, []);
+
+  const clearSessionMessage = useCallback(() => setSessionMessage(null), []);
+
+  const canAccess = useCallback(
+    (section: NavSection) => {
+      if (!user) return false;
+      return ROLE_ACCESS[user.role]?.includes(section) ?? false;
+    },
+    [user],
+  );
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      isAuthenticated: Boolean(user),
+      sessionMessage,
+      login,
+      logout,
+      clearSessionMessage,
+      canAccess,
+    }),
+    [user, sessionMessage, login, logout, clearSessionMessage, canAccess],
+  );
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used inside AuthProvider');
+  }
+  return ctx;
+}

@@ -1,0 +1,18 @@
+{
+  "name": "railguard",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev --workspace=backend\" \"npm run dev --workspace=apps/web\"",
+    "build": "npm run build --workspace=backend && npm run build --workspace=apps/web",
+    "test": "npm test --workspace=backend",
+    "lint": "npm run typecheck --workspace=backend && npm run typecheck --workspace=apps/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
