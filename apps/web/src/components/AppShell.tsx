@@ -6,14 +6,18 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Monitor,
+  Moon,
   Search,
   ShieldCheck,
   Smartphone,
+  Sun,
   Ticket,
   Users,
   X,
 } from 'lucide-react';
 import { getDefaultRouteForRole, useAuth, type NavSection } from '../auth/AuthContext';
+import { useTheme } from '../theme/ThemeContext';
 import { SecurityModal } from './SecurityModal';
 
 interface NavItem {
@@ -35,9 +39,20 @@ const NAV_ITEMS: NavItem[] = [
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { user, canAccess, logout } = useAuth();
+  const { theme, cycleTheme } = useTheme();
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
+
+  const themeIcon =
+    theme === 'light' ? (
+      <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+    ) : theme === 'dark' ? (
+      <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+    ) : (
+      <Monitor className="h-3.5 w-3.5" aria-hidden="true" />
+    );
+  const themeLabel = theme === 'light' ? 'Light' : theme === 'dark' ? 'Dark' : 'System';
 
   const visibleNav = NAV_ITEMS.filter((item) => canAccess(item.section));
 
@@ -85,6 +100,16 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="text-white/85">{user.email}</span>
               </div>
             )}
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title={`Theme: ${themeLabel} (click to switch)`}
+              aria-label={`Switch theme, current: ${themeLabel}`}
+              className="inline-flex items-center gap-1.5 rounded-[6px] border border-white/20 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/10"
+            >
+              {themeIcon}
+              <span>{themeLabel}</span>
+            </button>
             <button
               type="button"
               onClick={() => setSecurityOpen(true)}
@@ -140,6 +165,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               )}
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={cycleTheme}
+                  aria-label={`Switch theme, current: ${themeLabel}`}
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-white/20 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+                >
+                  {themeIcon}
+                  <span>{themeLabel}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {

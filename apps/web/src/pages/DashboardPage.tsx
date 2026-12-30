@@ -20,6 +20,7 @@ export function DashboardPage() {
   const [toDate, setToDate] = useState(() => isoDaysAgo(0));
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadDashboard = useCallback(async () => {
@@ -38,6 +39,14 @@ export function DashboardPage() {
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      void loadDashboard();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, loadDashboard]);
 
   const counts = data?.counts ?? {
     generated: 0,
@@ -130,6 +139,20 @@ export function DashboardPage() {
             className="rounded-[6px] border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper"
           >
             Last 7d
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAutoRefresh((prev) => !prev)}
+            aria-pressed={autoRefresh}
+            className={`inline-flex items-center gap-1.5 rounded-[6px] border px-3 py-1.5 text-xs font-medium transition-colors ${
+              autoRefresh
+                ? 'border-signal-green/40 bg-signal-green/10 text-signal-green'
+                : 'border-border bg-surface text-ink-muted hover:bg-paper'
+            }`}
+          >
+            <span className={`h-2 w-2 rounded-full ${autoRefresh ? 'bg-signal-green animate-pulse' : 'bg-ink-muted'}`} aria-hidden="true" />
+            <span>{autoRefresh ? 'Live (15s)' : 'Live Off'}</span>
           </button>
 
           <button

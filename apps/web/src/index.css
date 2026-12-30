@@ -32,6 +32,20 @@
     font-family: var(--font-sans);
     color: var(--color-ink);
     background-color: var(--color-paper);
+    transition: background-color 200ms ease, color 200ms ease;
+  }
+
+  html.dark {
+    color-scheme: dark;
+    --color-paper: #0b1220;
+    --color-surface: #111b2e;
+    --color-ink: #e8eef7;
+    --color-ink-muted: #9fb0c7;
+    --color-border: #24324a;
+  }
+
+  html.dark .text-navy {
+    color: #7db4ff;
   }
 
   *:focus-visible {

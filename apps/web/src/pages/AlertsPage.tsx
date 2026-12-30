@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Check, CheckCheck } from 'lucide-react';
+import { AlertTriangle, Check, CheckCheck, RefreshCw } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { EmptyState } from '../components/EmptyState';
 import { StatusBadge } from '../components/StatusBadge';
@@ -13,6 +13,7 @@ export function AlertsPage() {
   const [statusFilter, setStatusFilter] = useState('OPEN');
   const [alerts, setAlerts] = useState<FraudAlert[]>([]);
   const [loading, setLoading] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -32,6 +33,14 @@ export function AlertsPage() {
   useEffect(() => {
     void loadAlerts();
   }, [loadAlerts]);
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = window.setInterval(() => {
+      void loadAlerts();
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, loadAlerts]);
 
   const handleStatusChange = async (id: string, status: 'ACKNOWLEDGED' | 'RESOLVED') => {
     setBusyId(id);
@@ -54,7 +63,32 @@ export function AlertsPage() {
           <p className="mt-0.5 text-sm text-ink-muted">Duplicate scans, invalid signatures, and suspicious activity.</p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAutoRefresh((prev) => !prev)}
+            aria-pressed={autoRefresh}
+            className={`inline-flex items-center gap-1.5 rounded-[6px] border px-3 py-1.5 text-xs font-medium transition-colors ${
+              autoRefresh
+                ? 'border-signal-green/40 bg-signal-green/10 text-signal-green'
+                : 'border-border bg-surface text-ink-muted hover:bg-paper'
+            }`}
+          >
+            <span className={`h-2 w-2 rounded-full ${autoRefresh ? 'bg-signal-green animate-pulse' : 'bg-ink-muted'}`} aria-hidden="true" />
+            <span>{autoRefresh ? 'Live (15s)' : 'Live Off'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void loadAlerts()}
+            disabled={loading}
+            aria-label="Refresh alerts"
+            className="inline-flex items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-paper disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <span>Refresh</span>
+          </button>
+
           <label htmlFor="alert-status-filter" className="text-xs font-medium text-ink-muted">
             Status
           </label>
