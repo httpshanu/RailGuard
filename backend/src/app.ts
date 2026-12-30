@@ -7,6 +7,7 @@ import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { sha256Hex, signRevocationList } from './crypto/ed25519';
 import { decryptPrivateKey } from './crypto/keyVault';
+import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from './crypto/totp';
 import { Repository } from './db/repository';
 import {
   authenticateJwt,
@@ -14,12 +15,14 @@ import {
   requireRole,
   sendError,
 } from './middleware/auth';
+import { requestLoggerMiddleware } from './middleware/requestLogger';
 import { maskPassengerName } from './services/masking';
 import { generateTicketPdf, PdfFormat } from './services/pdfService';
 import { evaluateAndRecordScan } from './services/verificationService';
 import { AlertStatus, Role, TicketWithSignature } from './types';
 
 export interface AppConfig {
+  nodeEnv?: string;
   jwtSecret: string;
   keyEncryptionKey: Buffer;
   corsOrigins: string[];
@@ -29,6 +32,16 @@ export interface AppConfig {
 const LoginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
+  totpCode: z.string().min(6).max(8).optional(),
+});
+
+const EnableMfaSchema = z.object({
+  totpCode: z.string().min(6).max(8),
+});
+
+const ChangePasswordSchema = z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(10).max(128),
 });
 
 const TicketInputSchema = z
@@ -136,7 +149,14 @@ function formatTicketResponse(item: TicketWithSignature) {
 
 export function createApp(repo: Repository, config: AppConfig) {
   const app = express();
-  app.use(helmet());
+  const isProd = (config.nodeEnv ?? process.env.NODE_ENV) === 'production';
+
+  app.set('trust proxy', 1);
+  app.use(
+    helmet({
+      hsts: isProd ? { maxAge: 31536000, includeSubDomains: true } : false,
+    })
+  );
   app.use(
     cors({
       origin: config.corsOrigins,
@@ -145,6 +165,7 @@ export function createApp(repo: Repository, config: AppConfig) {
   );
   app.use(express.json({ limit: '1mb' }));
   app.use(requestIdMiddleware);
+  app.use(requestLoggerMiddleware);
 
   const loginLimiter = rateLimit({
     windowMs: 60 * 1000,
@@ -177,9 +198,18 @@ export function createApp(repo: Repository, config: AppConfig) {
 
   // Health
   router.get('/health', async (req, res) => {
+    const start = process.hrtime.bigint();
     try {
       await repo.healthCheck();
-      res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
+      const dbLatencyMs =
+        Math.round((Number(process.hrtime.bigint() - start) / 1_000_000) * 100) / 100;
+      res.status(200).json({
+        status: 'ok',
+        db: 'ok',
+        dbLatencyMs,
+        uptimeSeconds: Math.floor(process.uptime()),
+        timestamp: new Date().toISOString(),
+      });
     } catch {
       sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Database unavailable');
     }
@@ -198,6 +228,17 @@ export function createApp(repo: Repository, config: AppConfig) {
       if (!user || !user.active || !bcrypt.compareSync(parsed.data.password, user.passwordHash)) {
         sendError(res, req, 401, 'INVALID_CREDENTIALS', 'Invalid email or password');
         return;
+      }
+
+      if (user.mfaEnabled) {
+        if (!parsed.data.totpCode) {
+          sendError(res, req, 403, 'MFA_REQUIRED', 'TOTP code required');
+          return;
+        }
+        if (!user.mfaSecret || !verifyTotpCode(user.mfaSecret, parsed.data.totpCode)) {
+          sendError(res, req, 401, 'INVALID_TOTP', 'Invalid TOTP code');
+          return;
+        }
       }
 
       const accessToken = jwt.sign(
@@ -221,11 +262,65 @@ export function createApp(repo: Repository, config: AppConfig) {
           email: user.email,
           name: user.name,
           role: user.role,
+          mfaEnabled: Boolean(user.mfaEnabled),
+          mustChangePassword: Boolean(user.mustChangePassword),
         },
       });
     } catch {
       sendError(res, req, 503, 'SERVICE_UNAVAILABLE', 'Authentication service unavailable');
     }
+  });
+
+  router.post('/auth/mfa/setup', auth, async (req, res) => {
+    const secret = generateTotpSecret();
+    const updated = await repo.updateUserMfa(req.user!.id, { mfaSecret: secret });
+    if (!updated) {
+      sendError(res, req, 404, 'NOT_FOUND', 'User not found');
+      return;
+    }
+    const otpauthUri = buildOtpAuthUri({
+      secret,
+      accountName: req.user!.email,
+      issuer: 'RailGuard',
+    });
+    res.status(200).json({ secret, otpauthUri });
+  });
+
+  router.post('/auth/mfa/enable', auth, async (req, res) => {
+    const parsed = EnableMfaSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(res, req, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid TOTP code');
+      return;
+    }
+    const user = await repo.findUserById(req.user!.id);
+    if (!user || !user.mfaSecret) {
+      sendError(res, req, 400, 'MFA_NOT_SETUP', 'MFA setup must be initiated first');
+      return;
+    }
+    if (!verifyTotpCode(user.mfaSecret, parsed.data.totpCode)) {
+      sendError(res, req, 401, 'INVALID_TOTP', 'Invalid TOTP code');
+      return;
+    }
+    await repo.updateUserMfa(user.id, { mfaEnabled: true });
+    await repo.appendAuditLog(user.id, 'MFA_ENABLED', user.id, { email: user.email });
+    res.status(200).json({ mfaEnabled: true });
+  });
+
+  router.post('/auth/password/change', auth, async (req, res) => {
+    const parsed = ChangePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendError(res, req, 400, 'VALIDATION_ERROR', parsed.error.issues[0]?.message ?? 'Invalid password input');
+      return;
+    }
+    const user = await repo.findUserById(req.user!.id);
+    if (!user || !bcrypt.compareSync(parsed.data.currentPassword, user.passwordHash)) {
+      sendError(res, req, 401, 'INVALID_CREDENTIALS', 'Current password is incorrect');
+      return;
+    }
+    const newHash = bcrypt.hashSync(parsed.data.newPassword, 10);
+    await repo.updateUserPassword(user.id, newHash, false);
+    await repo.appendAuditLog(user.id, 'PASSWORD_CHANGED', user.id, { email: user.email });
+    res.status(200).json({ ok: true, mustChangePassword: false });
   });
 
   // Checkpoints

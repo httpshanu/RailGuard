@@ -76,6 +76,15 @@ export interface Repository {
     id: string,
     patch: { role?: Role; active?: boolean }
   ): Promise<Omit<UserRecord, 'passwordHash'> | null>;
+  updateUserMfa(
+    id: string,
+    patch: { mfaSecret?: string | null; mfaEnabled?: boolean }
+  ): Promise<boolean>;
+  updateUserPassword(
+    id: string,
+    passwordHash: string,
+    mustChangePassword?: boolean
+  ): Promise<boolean>;
 
   listCheckpoints(): Promise<CheckpointRecord[]>;
   getCheckpoint(code: string): Promise<CheckpointRecord | null>;
@@ -165,6 +174,16 @@ export interface Repository {
     target: string | null,
     metadata?: Record<string, unknown>
   ): Promise<void>;
+
+  cleanupExpiredRecords(
+    scanCutoffIso: string,
+    auditCutoffIso: string
+  ): Promise<{
+    skipped: boolean;
+    detachedFraudAlerts: number;
+    deletedVerificationLogs: number;
+    deletedAuditLogs: number;
+  }>;
 }
 
 const INVALID_RESULTS_FOR_DEVICE_ALERT = new Set<ScanResult>([
@@ -320,7 +339,11 @@ export class InMemoryRepository implements Repository {
 
   async listUsers(): Promise<Omit<UserRecord, 'passwordHash'>[]> {
     this.assertHealthy();
-    return Array.from(this.users.values()).map(({ passwordHash: _, ...rest }) => ({ ...rest }));
+    return Array.from(this.users.values()).map(({ passwordHash: _, mfaSecret: _s, ...rest }) => ({
+      ...rest,
+      mfaEnabled: Boolean(rest.mfaEnabled),
+      mustChangePassword: Boolean(rest.mustChangePassword),
+    }));
   }
 
   async createUser(input: {
@@ -342,9 +365,12 @@ export class InMemoryRepository implements Repository {
       passwordHash: input.passwordHash,
       active: true,
       createdAt: new Date().toISOString(),
+      mfaEnabled: false,
+      mfaSecret: null,
+      mustChangePassword: false,
     };
     this.users.set(user.id, user);
-    const { passwordHash: _, ...rest } = user;
+    const { passwordHash: _, mfaSecret: _s, ...rest } = user;
     return rest;
   }
 
@@ -361,8 +387,39 @@ export class InMemoryRepository implements Repository {
       active: patch.active ?? user.active,
     };
     this.users.set(id, updated);
-    const { passwordHash: _, ...rest } = updated;
+    const { passwordHash: _, mfaSecret: _s, ...rest } = updated;
     return rest;
+  }
+
+  async updateUserMfa(
+    id: string,
+    patch: { mfaSecret?: string | null; mfaEnabled?: boolean }
+  ): Promise<boolean> {
+    this.assertHealthy();
+    const user = this.users.get(id);
+    if (!user) return false;
+    this.users.set(id, {
+      ...user,
+      mfaSecret: patch.mfaSecret !== undefined ? patch.mfaSecret : user.mfaSecret,
+      mfaEnabled: patch.mfaEnabled !== undefined ? patch.mfaEnabled : user.mfaEnabled,
+    });
+    return true;
+  }
+
+  async updateUserPassword(
+    id: string,
+    passwordHash: string,
+    mustChangePassword = false
+  ): Promise<boolean> {
+    this.assertHealthy();
+    const user = this.users.get(id);
+    if (!user) return false;
+    this.users.set(id, {
+      ...user,
+      passwordHash,
+      mustChangePassword,
+    });
+    return true;
   }
 
   async listCheckpoints(): Promise<CheckpointRecord[]> {
@@ -930,6 +987,48 @@ export class InMemoryRepository implements Repository {
       createdAt: new Date().toISOString(),
     });
   }
+
+  async cleanupExpiredRecords(
+    scanCutoffIso: string,
+    auditCutoffIso: string
+  ): Promise<{
+    skipped: boolean;
+    detachedFraudAlerts: number;
+    deletedVerificationLogs: number;
+    deletedAuditLogs: number;
+  }> {
+    this.assertHealthy();
+    const expiredEventIds = new Set<string>();
+    for (const [eventId, log] of this.verificationLogs.entries()) {
+      if (log.serverTime < scanCutoffIso) {
+        expiredEventIds.add(eventId);
+      }
+    }
+
+    let detachedFraudAlerts = 0;
+    if (expiredEventIds.size > 0) {
+      for (const [id, alert] of this.fraudAlerts.entries()) {
+        if (alert.eventId && expiredEventIds.has(alert.eventId)) {
+          this.fraudAlerts.set(id, { ...alert, eventId: null });
+          detachedFraudAlerts += 1;
+        }
+      }
+      for (const eventId of expiredEventIds) {
+        this.verificationLogs.delete(eventId);
+      }
+    }
+
+    const beforeAuditCount = this.auditLogs.length;
+    this.auditLogs = this.auditLogs.filter((entry) => entry.createdAt >= auditCutoffIso);
+    const deletedAuditLogs = beforeAuditCount - this.auditLogs.length;
+
+    return {
+      skipped: false,
+      detachedFraudAlerts,
+      deletedVerificationLogs: expiredEventIds.size,
+      deletedAuditLogs,
+    };
+  }
 }
 
 export class PostgresRepository implements Repository {
@@ -944,7 +1043,16 @@ export class PostgresRepository implements Repository {
     databaseUrl: string,
     private readonly keyEncryptionKey: Buffer
   ) {
-    this.pool = new Pool({ connectionString: databaseUrl });
+    const useSsl = process.env.DB_SSL === 'true' || databaseUrl.includes('sslmode=require');
+    this.pool = new Pool({
+      connectionString: databaseUrl,
+      max: 10,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 5000,
+      ...(useSsl
+        ? { ssl: { rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false' } }
+        : {}),
+    });
   }
 
   private async withTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -967,6 +1075,13 @@ export class PostgresRepository implements Repository {
   }
 
   async init(): Promise<void> {
+    await this.pool.query(
+      `alter table users
+       add column if not exists mfa_enabled boolean not null default false,
+       add column if not exists mfa_secret text,
+       add column if not exists must_change_password boolean not null default false`
+    );
+
     for (const cp of DEFAULT_CHECKPOINTS) {
       await this.pool.query(
         `insert into checkpoints (code, name, type, station_code)
@@ -1001,7 +1116,8 @@ export class PostgresRepository implements Repository {
 
   async findUserByEmail(email: string): Promise<UserRecord | null> {
     const res = await this.pool.query(
-      `select u.id, u.email, u.name, r.name as role, u.password_hash, u.active, u.created_at
+      `select u.id, u.email, u.name, r.name as role, u.password_hash, u.active, u.created_at,
+              u.mfa_enabled, u.mfa_secret, u.must_change_password
        from users u join roles r on u.role_id = r.id
        where lower(u.email) = lower($1) limit 1`,
       [email]
@@ -1016,12 +1132,16 @@ export class PostgresRepository implements Repository {
       passwordHash: row.password_hash,
       active: row.active,
       createdAt: new Date(row.created_at).toISOString(),
+      mfaEnabled: Boolean(row.mfa_enabled),
+      mfaSecret: row.mfa_secret ?? null,
+      mustChangePassword: Boolean(row.must_change_password),
     };
   }
 
   async findUserById(id: string): Promise<UserRecord | null> {
     const res = await this.pool.query(
-      `select u.id, u.email, u.name, r.name as role, u.password_hash, u.active, u.created_at
+      `select u.id, u.email, u.name, r.name as role, u.password_hash, u.active, u.created_at,
+              u.mfa_enabled, u.mfa_secret, u.must_change_password
        from users u join roles r on u.role_id = r.id
        where u.id = $1 limit 1`,
       [id]
@@ -1036,12 +1156,16 @@ export class PostgresRepository implements Repository {
       passwordHash: row.password_hash,
       active: row.active,
       createdAt: new Date(row.created_at).toISOString(),
+      mfaEnabled: Boolean(row.mfa_enabled),
+      mfaSecret: row.mfa_secret ?? null,
+      mustChangePassword: Boolean(row.must_change_password),
     };
   }
 
   async listUsers(): Promise<Omit<UserRecord, 'passwordHash'>[]> {
     const res = await this.pool.query(
-      `select u.id, u.email, u.name, r.name as role, u.active, u.created_at
+      `select u.id, u.email, u.name, r.name as role, u.active, u.created_at,
+              u.mfa_enabled, u.must_change_password
        from users u join roles r on u.role_id = r.id
        order by u.created_at desc`
     );
@@ -1052,6 +1176,8 @@ export class PostgresRepository implements Repository {
       role: r.role,
       active: r.active,
       createdAt: new Date(r.created_at).toISOString(),
+      mfaEnabled: Boolean(r.mfa_enabled),
+      mustChangePassword: Boolean(r.must_change_password),
     }));
   }
 
@@ -1067,7 +1193,7 @@ export class PostgresRepository implements Repository {
     const res = await this.pool.query(
       `insert into users (id, role_id, name, email, password_hash, active)
        values ($1, $2, $3, lower($4), $5, true)
-       returning id, email, name, active, created_at`,
+       returning id, email, name, active, created_at, mfa_enabled, must_change_password`,
       [id, roleId, input.name, input.email, input.passwordHash]
     );
     const row = res.rows[0];
@@ -1078,6 +1204,8 @@ export class PostgresRepository implements Repository {
       role: input.role,
       active: row.active,
       createdAt: new Date(row.created_at).toISOString(),
+      mfaEnabled: Boolean(row.mfa_enabled),
+      mustChangePassword: Boolean(row.must_change_password),
     };
   }
 
@@ -1096,8 +1224,44 @@ export class PostgresRepository implements Repository {
     }
     const updated = await this.findUserById(id);
     if (!updated) return null;
-    const { passwordHash: _, ...rest } = updated;
+    const { passwordHash: _, mfaSecret: _s, ...rest } = updated;
     return rest;
+  }
+
+  async updateUserMfa(
+    id: string,
+    patch: { mfaSecret?: string | null; mfaEnabled?: boolean }
+  ): Promise<boolean> {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    let idx = 1;
+    if (patch.mfaSecret !== undefined) {
+      sets.push(`mfa_secret = $${idx++}`);
+      values.push(patch.mfaSecret);
+    }
+    if (patch.mfaEnabled !== undefined) {
+      sets.push(`mfa_enabled = $${idx++}`);
+      values.push(patch.mfaEnabled);
+    }
+    if (sets.length === 0) return true;
+    values.push(id);
+    const res = await this.pool.query(
+      `update users set ${sets.join(', ')} where id = $${idx}`,
+      values
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async updateUserPassword(
+    id: string,
+    passwordHash: string,
+    mustChangePassword = false
+  ): Promise<boolean> {
+    const res = await this.pool.query(
+      `update users set password_hash = $1, must_change_password = $2 where id = $3`,
+      [passwordHash, mustChangePassword, id]
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 
   async listCheckpoints(): Promise<CheckpointRecord[]> {
@@ -1822,5 +1986,41 @@ export class PostgresRepository implements Repository {
       `insert into audit_logs (actor_id, action, target, metadata) values ($1, $2, $3, $4)`,
       [actorId, action, target, JSON.stringify(metadata)]
     );
+  }
+
+  async cleanupExpiredRecords(
+    scanCutoffIso: string,
+    auditCutoffIso: string
+  ): Promise<{
+    skipped: boolean;
+    detachedFraudAlerts: number;
+    deletedVerificationLogs: number;
+    deletedAuditLogs: number;
+  }> {
+    return this.withTx(async (client) => {
+      const detachRes = await client.query(
+        `update fraud_alerts
+         set event_id = null
+         where event_id in (
+           select event_id from verification_logs where server_time < $1
+         )`,
+        [scanCutoffIso]
+      );
+      const delScansRes = await client.query(
+        `delete from verification_logs where server_time < $1`,
+        [scanCutoffIso]
+      );
+      const delAuditRes = await client.query(
+        `delete from audit_logs where created_at < $1`,
+        [auditCutoffIso]
+      );
+
+      return {
+        skipped: false,
+        detachedFraudAlerts: detachRes.rowCount ?? 0,
+        deletedVerificationLogs: delScansRes.rowCount ?? 0,
+        deletedAuditLogs: delAuditRes.rowCount ?? 0,
+      };
+    });
   }
 }

@@ -32,6 +32,9 @@ export interface UserRecord {
   passwordHash: string;
   active: boolean;
   createdAt: string;
+  mfaEnabled?: boolean;
+  mfaSecret?: string | null;
+  mustChangePassword?: boolean;
 }
 
 export interface CryptographicKeyRecord {

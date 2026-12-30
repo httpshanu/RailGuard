@@ -6,6 +6,44 @@ export interface EncryptedKeyMaterial {
   authTag: Buffer;
 }
 
+/**
+ * Envelope encryption provider abstraction so local AES-GCM can be swapped for AWS/GCP KMS.
+ */
+export interface KeyEnvelopeProvider {
+  readonly providerName: string;
+  encryptKey(privateKeyBytes: Buffer, kid: string): EncryptedKeyMaterial;
+  decryptKey(material: EncryptedKeyMaterial, kid: string): Buffer;
+}
+
+export class LocalAesGcmEnvelopeProvider implements KeyEnvelopeProvider {
+  readonly providerName = 'local';
+
+  constructor(private readonly masterKey: Buffer) {
+    if (masterKey.length !== 32) {
+      throw new Error('Master key must be 32 bytes');
+    }
+  }
+
+  encryptKey(privateKeyBytes: Buffer, kid: string): EncryptedKeyMaterial {
+    return encryptPrivateKey(privateKeyBytes, kid, this.masterKey);
+  }
+
+  decryptKey(material: EncryptedKeyMaterial, kid: string): Buffer {
+    return decryptPrivateKey(material, kid, this.masterKey);
+  }
+}
+
+export function createKeyEnvelopeProvider(
+  masterKey: Buffer,
+  providerName = process.env.KMS_PROVIDER ?? 'local'
+): KeyEnvelopeProvider {
+  const normalized = providerName.trim().toLowerCase();
+  if (normalized === 'local' || normalized === '') {
+    return new LocalAesGcmEnvelopeProvider(masterKey);
+  }
+  throw new Error(`Unsupported KMS_PROVIDER "${providerName}": external KMS adapter not configured`);
+}
+
 export function encryptPrivateKey(
   privateKeyBytes: Buffer,
   kid: string,

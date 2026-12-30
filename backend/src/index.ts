@@ -1,6 +1,9 @@
 import { createApp } from './app';
 import { getConfig } from './config';
 import { InMemoryRepository, PostgresRepository, Repository } from './db/repository';
+import { runRetentionCleanup } from './services/retentionService';
+
+const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 async function main() {
   const config = getConfig();
@@ -11,11 +14,40 @@ async function main() {
   await repo.init();
 
   const app = createApp(repo, {
+    nodeEnv: config.nodeEnv,
     jwtSecret: config.jwtSecret,
     keyEncryptionKey: config.keyEncryptionKey,
     corsOrigins: config.corsOrigins,
     rateLimitDisable: config.rateLimitDisable,
   });
+
+  let retentionTimer: NodeJS.Timeout | null = null;
+  if (config.enableRetentionCron) {
+    retentionTimer = setInterval(() => {
+      runRetentionCleanup(repo, { scanDays: 90, auditDays: 365 })
+        .then((result) => {
+          console.log(
+            JSON.stringify({
+              level: 'info',
+              timestamp: new Date().toISOString(),
+              job: 'retention-cleanup',
+              ...result,
+            })
+          );
+        })
+        .catch((err) => {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              timestamp: new Date().toISOString(),
+              job: 'retention-cleanup',
+              message: (err as Error).message,
+            })
+          );
+        });
+    }, ONE_DAY_MS);
+    retentionTimer.unref();
+  }
 
   const server = app.listen(config.port, () => {
     console.log(
@@ -24,6 +56,9 @@ async function main() {
   });
 
   const shutdown = async () => {
+    if (retentionTimer) {
+      clearInterval(retentionTimer);
+    }
     server.close();
     await repo.close();
     process.exit(0);

@@ -41,5 +41,7 @@ export function getConfig() {
     jwtSecret,
     corsOrigins,
     rateLimitDisable: process.env.DISABLE_RATE_LIMIT === 'true',
+    kmsProvider: process.env.KMS_PROVIDER ?? 'local',
+    enableRetentionCron: process.env.ENABLE_RETENTION_CRON === 'true',
   };
 }
