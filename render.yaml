@@ -24,3 +24,11 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
+      - key: FIREBASE_PROJECT_ID
+        value: railguard-fb6c5
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
+      - key: SUPER_ADMIN_PASSWORD
+        sync: false

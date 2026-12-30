@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { getConfig } from '../config';
+import { ensureBootstrapSuperAdmin } from './bootstrap';
 import { PostgresRepository } from './repository';
 
 const SEED_USERS = [
@@ -51,6 +52,15 @@ async function runSeed() {
     } else {
       console.log(`User already exists: ${u.email}`);
     }
+  }
+
+  if (config.superAdminEmail && config.superAdminPassword) {
+    await ensureBootstrapSuperAdmin(repo, {
+      email: config.superAdminEmail,
+      password: config.superAdminPassword,
+      name: config.superAdminName,
+    });
+    console.log(`Ensured bootstrap Super Admin: ${config.superAdminEmail}`);
   }
 
   await repo.close();

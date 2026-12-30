@@ -11,6 +11,7 @@ import {
   generateTotpSecret,
   verifyTotpCode,
 } from '../src/crypto/totp';
+import { ensureBootstrapSuperAdmin } from '../src/db/bootstrap';
 import { InMemoryRepository } from '../src/db/repository';
 import { StandalonePrsAdapter } from '../src/integrations/prsAdapter';
 import { runRetentionCleanup } from '../src/services/retentionService';
@@ -484,5 +485,76 @@ describe('Production Hardening API Flows', () => {
     expect(approvedRes.status).toBe(200);
     expect(approvedRes.body.accessToken).toBeTruthy();
     expect(approvedRes.body.user.email).toBe('firebase.staff@railguard.dev');
+  });
+
+  it('bootstraps SUPER_ADMIN from env and restricts user access approval strictly to SUPER_ADMIN', async () => {
+    await ensureBootstrapSuperAdmin(repo, {
+      email: 'bootstrap.super@railguard.dev',
+      password: 'BootstrapPassword123!',
+      name: 'Bootstrap Super Admin',
+    });
+
+    const superLogin = await request(app).post('/api/v1/auth/login').send({
+      email: 'bootstrap.super@railguard.dev',
+      password: 'BootstrapPassword123!',
+    });
+    expect(superLogin.status).toBe(200);
+    expect(superLogin.body.user.role).toBe('SUPER_ADMIN');
+    const superToken = superLogin.body.accessToken as string;
+
+    // Register a new staff account -> must start inactive (pending)
+    const regRes = await request(app).post('/api/v1/auth/register').send({
+      email: 'pending.staff@railguard.dev',
+      name: 'Pending Staff',
+      password: 'PendingPassword123!',
+      role: 'OPERATOR',
+    });
+    expect(regRes.status).toBe(201);
+    const pendingUserId = regRes.body.id as string;
+
+    const blockedLogin = await request(app).post('/api/v1/auth/login').send({
+      email: 'pending.staff@railguard.dev',
+      password: 'PendingPassword123!',
+    });
+    expect(blockedLogin.status).toBe(403);
+    expect(blockedLogin.body.code).toBe('ACCOUNT_PENDING');
+
+    // Non-SUPER_ADMIN roles must NOT be able to list, create, or approve users
+    for (const nonSuper of [
+      { email: 'operator@railguard.dev', password: 'OperatorPassword123!' },
+      { email: 'tte@railguard.dev', password: 'TtePassword123!' },
+      { email: 'security@railguard.dev', password: 'SecurityPassword123!' },
+    ]) {
+      const loginRes = await request(app).post('/api/v1/auth/login').send(nonSuper);
+      expect(loginRes.status).toBe(200);
+      const token = loginRes.body.accessToken as string;
+
+      const listRes = await request(app)
+        .get('/api/v1/admin/users')
+        .set('Authorization', `Bearer ${token}`);
+      expect(listRes.status).toBe(403);
+
+      const approveAttempt = await request(app)
+        .patch(`/api/v1/admin/users/${pendingUserId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ active: true });
+      expect(approveAttempt.status).toBe(403);
+    }
+
+    // Only SUPER_ADMIN can approve the pending user
+    const approveRes = await request(app)
+      .patch(`/api/v1/admin/users/${pendingUserId}`)
+      .set('Authorization', `Bearer ${superToken}`)
+      .send({ active: true });
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.body.active).toBe(true);
+
+    // Approved user can now log in
+    const approvedLogin = await request(app).post('/api/v1/auth/login').send({
+      email: 'pending.staff@railguard.dev',
+      password: 'PendingPassword123!',
+    });
+    expect(approvedLogin.status).toBe(200);
+    expect(approvedLogin.body.accessToken).toBeTruthy();
   });
 });

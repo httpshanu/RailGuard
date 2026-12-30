@@ -1,5 +1,6 @@
 import { createApp } from './app';
 import { getConfig } from './config';
+import { ensureBootstrapSuperAdmin } from './db/bootstrap';
 import { InMemoryRepository, PostgresRepository, Repository } from './db/repository';
 import { runRetentionCleanup } from './services/retentionService';
 
@@ -12,6 +13,14 @@ async function main() {
     : new PostgresRepository(config.databaseUrl, config.keyEncryptionKey);
 
   await repo.init();
+
+  if (config.superAdminEmail && config.superAdminPassword) {
+    await ensureBootstrapSuperAdmin(repo, {
+      email: config.superAdminEmail,
+      password: config.superAdminPassword,
+      name: config.superAdminName,
+    });
+  }
 
   const app = createApp(repo, {
     nodeEnv: config.nodeEnv,

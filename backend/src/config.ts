@@ -46,5 +46,8 @@ export function getConfig() {
     googleClientId: (process.env.GOOGLE_CLIENT_ID ?? '').trim(),
     firebaseProjectId: (process.env.FIREBASE_PROJECT_ID ?? '').trim(),
     firebaseServiceAccountJson: (process.env.FIREBASE_SERVICE_ACCOUNT_JSON ?? '').trim(),
+    superAdminEmail: (process.env.SUPER_ADMIN_EMAIL ?? '').trim().toLowerCase(),
+    superAdminPassword: process.env.SUPER_ADMIN_PASSWORD ?? '',
+    superAdminName: (process.env.SUPER_ADMIN_NAME ?? 'Super Admin').trim(),
   };
 }

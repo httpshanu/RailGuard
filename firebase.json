@@ -1,0 +1,17 @@
+{
+  "auth": {
+    "providers": {
+      "anonymous": false,
+      "emailPassword": false,
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "RailGuard",
+        "supportEmail": "sanidhyauniyal051@gmail.com",
+        "authorizedRedirectUris": [
+          "https://railguard-fb6c5.firebaseapp.com/__/auth/handler",
+          "https://web-blond-nu-9uo7idl7tv.vercel.app",
+          "http://localhost:5173"
+        ]
+      }
+    }
+  }
+}
