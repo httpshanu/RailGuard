@@ -15,7 +15,7 @@ import {
   UserCheck,
   WifiOff,
 } from 'lucide-react';
-import { useAuth } from '../auth/AuthContext';
+import { getDefaultRouteForRole, useAuth } from '../auth/AuthContext';
 import { ApiError } from '../lib/api';
 
 type RoleOption = {
@@ -74,8 +74,8 @@ export function LoginPage() {
 
     setLoading(true);
     try {
-      await login(email.trim(), password, mfaRequired ? totpCode : undefined);
-      navigate('/dashboard', { replace: true });
+      const loggedInUser = await login(email.trim(), password, mfaRequired ? totpCode : undefined);
+      navigate(getDefaultRouteForRole(loggedInUser.role), { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === 'MFA_REQUIRED') {

@@ -6,13 +6,14 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Search,
   ShieldCheck,
   Smartphone,
   Ticket,
   Users,
   X,
 } from 'lucide-react';
-import { useAuth, type NavSection } from '../auth/AuthContext';
+import { getDefaultRouteForRole, useAuth, type NavSection } from '../auth/AuthContext';
 import { SecurityModal } from './SecurityModal';
 
 interface NavItem {
@@ -25,6 +26,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { section: 'dashboard', label: 'Dashboard', to: '/dashboard', icon: <LayoutDashboard className="h-4 w-4" aria-hidden="true" /> },
   { section: 'tickets', label: 'Tickets', to: '/tickets', icon: <Ticket className="h-4 w-4" aria-hidden="true" /> },
+  { section: 'lookup', label: 'Lookup', to: '/lookup', icon: <Search className="h-4 w-4" aria-hidden="true" /> },
   { section: 'alerts', label: 'Alerts', to: '/alerts', icon: <AlertTriangle className="h-4 w-4" aria-hidden="true" /> },
   { section: 'devices', label: 'Devices', to: '/devices', icon: <Smartphone className="h-4 w-4" aria-hidden="true" /> },
   { section: 'keys', label: 'Keys', to: '/keys', icon: <KeyRound className="h-4 w-4" aria-hidden="true" /> },
@@ -49,7 +51,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <header className="border-b border-navy bg-navy text-white">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
           <div className="flex items-center gap-6">
-            <NavLink to="/dashboard" className="flex items-center gap-2 font-semibold tracking-tight text-white">
+            <NavLink to={getDefaultRouteForRole(user?.role)} className="flex items-center gap-2 font-semibold tracking-tight text-white">
               <span className="inline-block h-2.5 w-2.5 rounded-full bg-signal-red" aria-hidden="true" />
               <span className="text-base">RailGuard</span>
             </NavLink>

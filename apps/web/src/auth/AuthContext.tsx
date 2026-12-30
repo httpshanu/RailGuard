@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api, REFRESH_KEY, SESSION_USER_KEY, setUnauthorizedHandler, TOKEN_KEY } from '../lib/api';
 import type { Role } from '../types/api';
 
-export type NavSection = 'dashboard' | 'tickets' | 'alerts' | 'devices' | 'keys' | 'users';
+export type NavSection = 'dashboard' | 'tickets' | 'lookup' | 'alerts' | 'devices' | 'keys' | 'users';
 
 export interface SessionUser {
   email: string;
@@ -16,7 +16,7 @@ interface AuthContextValue {
   user: SessionUser | null;
   isAuthenticated: boolean;
   sessionMessage: string | null;
-  login: (email: string, password: string, totpCode?: string) => Promise<void>;
+  login: (email: string, password: string, totpCode?: string) => Promise<SessionUser>;
   logout: (message?: string) => void;
   updateSessionFlags: (patch: { mfaEnabled?: boolean; mustChangePassword?: boolean }) => void;
   clearSessionMessage: () => void;
@@ -24,11 +24,24 @@ interface AuthContextValue {
 }
 
 const ROLE_ACCESS: Record<Role, NavSection[]> = {
-  SUPER_ADMIN: ['dashboard', 'tickets', 'alerts', 'devices', 'keys', 'users'],
-  OPERATOR: ['dashboard', 'tickets'],
-  SECURITY_ADMIN: ['dashboard', 'alerts', 'devices', 'keys'],
-  TTE: ['dashboard'],
+  SUPER_ADMIN: ['dashboard', 'tickets', 'lookup', 'alerts', 'devices', 'keys', 'users'],
+  OPERATOR: ['tickets'],
+  SECURITY_ADMIN: ['dashboard', 'lookup', 'alerts', 'devices', 'keys'],
+  TTE: ['lookup'],
 };
+
+export function getDefaultRouteForRole(role?: Role | null): string {
+  switch (role) {
+    case 'OPERATOR':
+      return '/tickets';
+    case 'TTE':
+      return '/lookup';
+    case 'SUPER_ADMIN':
+    case 'SECURITY_ADMIN':
+    default:
+      return '/dashboard';
+  }
+}
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -79,6 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(SESSION_USER_KEY, JSON.stringify(sessionUser));
     setSessionMessage(null);
     setUser(sessionUser);
+    return sessionUser;
   }, []);
 
   const updateSessionFlags = useCallback(

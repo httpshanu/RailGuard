@@ -133,6 +133,28 @@ export const api = {
     });
   },
 
+  lookupVerificationCode(code: string): Promise<{
+    items: Array<{
+      ticketId: string;
+      serialNo: string;
+      status: string;
+      passengerRef: string;
+      trainNo: string;
+      trainName: string;
+      source: string;
+      destination: string;
+      journeyDate: string;
+      travelClass: string;
+      coach: string;
+      seat: string;
+      verificationCode: string;
+      qrVerified: boolean;
+      warning: string;
+    }>;
+  }> {
+    return request(`/verify/lookup?code=${encodeURIComponent(code.trim().toUpperCase())}`);
+  },
+
   getDashboard(params?: { from?: string; to?: string }): Promise<DashboardResponse> {
     const qs = new URLSearchParams();
     if (params?.from) qs.set('from', params.from);
