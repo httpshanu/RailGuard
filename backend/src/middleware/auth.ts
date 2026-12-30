@@ -49,7 +49,7 @@ export function authenticateJwt(jwtSecret: string, repo: Repository) {
     const token = authHeader.slice(7).trim();
     let decoded: { sub?: string; email?: string; role?: Role; type?: string };
     try {
-      decoded = jwt.verify(token, jwtSecret) as {
+      decoded = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] }) as {
         sub?: string;
         email?: string;
         role?: Role;
@@ -60,7 +60,7 @@ export function authenticateJwt(jwtSecret: string, repo: Repository) {
       return;
     }
 
-    if (!decoded.sub || decoded.type === 'refresh') {
+    if (!decoded.sub || decoded.type !== 'access') {
       sendError(res, req, 401, 'UNAUTHORIZED', 'Invalid access token');
       return;
     }

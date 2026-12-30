@@ -244,12 +244,12 @@ export function createApp(repo: Repository, config: AppConfig) {
       const accessToken = jwt.sign(
         { sub: user.id, email: user.email, role: user.role, type: 'access' },
         config.jwtSecret,
-        { expiresIn: '12h' }
+        { algorithm: 'HS256', expiresIn: '12h' }
       );
       const refreshToken = jwt.sign(
         { sub: user.id, email: user.email, role: user.role, type: 'refresh' },
         config.jwtSecret,
-        { expiresIn: '7d' }
+        { algorithm: 'HS256', expiresIn: '7d' }
       );
 
       await repo.appendAuditLog(user.id, 'USER_LOGIN', user.id, { email: user.email });
@@ -272,6 +272,15 @@ export function createApp(repo: Repository, config: AppConfig) {
   });
 
   router.post('/auth/mfa/setup', auth, async (req, res) => {
+    const existingUser = await repo.findUserById(req.user!.id);
+    if (!existingUser) {
+      sendError(res, req, 404, 'NOT_FOUND', 'User not found');
+      return;
+    }
+    if (existingUser.mfaEnabled) {
+      sendError(res, req, 409, 'MFA_ALREADY_ENABLED', 'MFA is already enabled on this account');
+      return;
+    }
     const secret = generateTotpSecret();
     const updated = await repo.updateUserMfa(req.user!.id, { mfaSecret: secret });
     if (!updated) {
@@ -487,8 +496,16 @@ export function createApp(repo: Repository, config: AppConfig) {
 
       try {
         const device = await repo.getDevice(parsed.data.deviceId);
-        if (device && device.status === 'BLOCKED') {
+        if (!device) {
+          sendError(res, req, 403, 'DEVICE_NOT_REGISTERED', 'Device must be registered first');
+          return;
+        }
+        if (device.status === 'BLOCKED') {
           sendError(res, req, 403, 'DEVICE_BLOCKED', 'Device is blocked');
+          return;
+        }
+        if (req.user!.role === 'TTE' && device.userId !== req.user!.id) {
+          sendError(res, req, 403, 'DEVICE_OWNERSHIP_MISMATCH', 'Device belongs to another user');
           return;
         }
 
@@ -533,6 +550,7 @@ export function createApp(repo: Repository, config: AppConfig) {
     '/verify/sync',
     auth,
     requireRole('TTE', 'SECURITY_ADMIN', 'SUPER_ADMIN'),
+    verifyLimiter,
     async (req, res) => {
       const parsed = SyncBatchSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -540,10 +558,23 @@ export function createApp(repo: Repository, config: AppConfig) {
         return;
       }
 
+      if (parsed.data.events.some((ev) => ev.deviceId !== parsed.data.deviceId)) {
+        sendError(res, req, 400, 'VALIDATION_ERROR', 'All sync events must match batch deviceId');
+        return;
+      }
+
       try {
         const device = await repo.getDevice(parsed.data.deviceId);
-        if (device && device.status === 'BLOCKED') {
+        if (!device) {
+          sendError(res, req, 403, 'DEVICE_NOT_REGISTERED', 'Device must be registered first');
+          return;
+        }
+        if (device.status === 'BLOCKED') {
           sendError(res, req, 403, 'DEVICE_BLOCKED', 'Device is blocked');
+          return;
+        }
+        if (req.user!.role === 'TTE' && device.userId !== req.user!.id) {
+          sendError(res, req, 403, 'DEVICE_OWNERSHIP_MISMATCH', 'Device belongs to another user');
           return;
         }
 
